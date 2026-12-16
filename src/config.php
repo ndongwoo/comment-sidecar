@@ -2,6 +2,7 @@
 const LANGUAGE = "en"; # default/fallback language; embeds may select another translation with ?lang=<code>
 const SITE = "http://testdomain.com"; # legacy fallback when an embed does not set data-site. For browser writes, use an absolute public http(s) URL whose origin matches the embedding page. This value is part of thread identity; migrate existing rows before changing it.
 const E_MAIL_FOR_NOTIFICATIONS = "test@localhost.de"; # admin mail that will receive a notification e-mail after every new comment
+//const MAIL_FROM_ADDRESS = "comments@example.com"; # optional sender (From) of all notification e-mails. Use an address of a domain this server may send for (SPF). Default: noreply@<host of BASE_URL>
 const BASE_URL = "http://localhost/"; # base url of the comment-sidecar backend. can differ from the embedding site.
 const ALLOWED_ACCESSING_SITES = [ "http://localhost:1313", "http://localhost:3000", "http://testdomain.com" ]; # browser origins allowed to access the backend. A POST with Origin must also claim a site whose normalized origin matches that Origin.
 const BLOCKED_IP_CIDRS = []; # optional POST denylist in CIDR notation, e.g. [ "77.238.0.0/16", "87.199.0.0/16" ]

@@ -284,7 +284,7 @@ function createComment($comment) {
         $stmt = Database::getConnection()->prepare("INSERT INTO comments (author, email, content, reply_to, site, path, page_id, subscribed, unsubscribe_token) VALUES (:author, :email, :content, :reply_to, :site, :path, :page_id, :subscribed, :unsubscribe_token);");
         $author = htmlspecialchars($comment["author"], ENT_COMPAT | ENT_SUBSTITUTE, 'UTF-8');
         $content = htmlspecialchars($comment["content"], ENT_COMPAT | ENT_SUBSTITUTE, 'UTF-8');
-        $email = $comment["email"] ?? null;
+        $email = normalizeOptionalEmail($comment["email"] ?? null);
         $replyTo = $comment["replyTo"] ?? null;
         $pageId = null;
         if (isset($comment["pageId"])
@@ -292,7 +292,7 @@ function createComment($comment) {
             && trim($comment["pageId"]) !== '') {
             $pageId = $comment["pageId"];
         }
-        $subscribed = ($email !== null && trim($email) !== '');
+        $subscribed = ($email !== null);
         $stmt->bindParam(':author', $author);
         $stmt->bindParam(':email', $email); // optional. can be null
         $stmt->bindParam(':content', $content);
@@ -329,11 +329,16 @@ function checkForSpam($comment) {
     }
 }
 
+// The escaped content is stored in a TEXT column (max. 65,535 bytes). htmlspecialchars()
+// grows a character to at most 6 bytes ("&quot;"), so 10,000 characters always fit.
+const CONTENT_MAX_LENGTH = 10000;
+
 function validatePostedComment($comment){
     checkExistence($comment, 'author');
     checkExistence($comment, 'content');
     checkExistence($comment, 'site');
     checkExistence($comment, 'path');
+    checkMaxLength($comment, 'content', CONTENT_MAX_LENGTH);
     checkMaxLength($comment, 'author', 40);
     checkMaxLength($comment, 'email', 40);
     checkMaxLength($comment, 'site', 255);
@@ -345,6 +350,38 @@ function validatePostedComment($comment){
     checkNoMailHeaderNewlines($comment, 'author');
     checkNoMailHeaderNewlines($comment, 'email');
     checkNoMailHeaderNewlines($comment, 'path');
+    checkEmailFormat($comment);
+}
+
+function checkEmailFormat($comment) {
+    $email = normalizeOptionalEmail($comment['email'] ?? null);
+    if ($email === null) {
+        return;
+    }
+    if (!isValidEmailAddress($email)) {
+        throw new InvalidRequestException("email must be a valid e-mail address.");
+    }
+}
+
+/**
+ * The e-mail address is optional: a missing, null, empty or blank value means "no address".
+ */
+function normalizeOptionalEmail($value): ?string {
+    if (!is_string($value)) {
+        return null;
+    }
+    $value = trim($value);
+    return $value === '' ? null : $value;
+}
+
+/**
+ * Exactly one plain address. Rejects lists like "a@x.com,b@y.com" that mail() would
+ * otherwise deliver to every listed recipient.
+ */
+function isValidEmailAddress($value): bool {
+    return is_string($value)
+        && !containsMailHeaderNewline($value)
+        && filter_var($value, FILTER_VALIDATE_EMAIL) !== false;
 }
 
 function checkLanguageTag($comment) {
@@ -447,12 +484,21 @@ function sendNotificationToAdminViaMail($comment) {
     $message .= "URL: $commentUrl\n";
     $message .= "Message: " . $comment["content"] . "\n";
     $subject = "Comment by $author on $path";
-    sendMail(E_MAIL_FOR_NOTIFICATIONS, $comment['author'], $comment['email'] ?? null, $message, $subject);
+    // The admin may answer the commenter directly. Never use the commenter's address as From:
+    // the mail is sent by this server, so a foreign From fails SPF/DMARC.
+    $replyTo = normalizeOptionalEmail($comment['email'] ?? null);
+    sendMail(E_MAIL_FOR_NOTIFICATIONS, $subject, $message, $author, $replyTo);
 }
 
 function sendNotificationToParentAuthorViaMail($new_comment){
     $parentComment = find_parent_author_email($new_comment["replyTo"]);
     if ($parentComment !== null) {
+        // rows stored before e-mail validation existed may hold unusable addresses
+        $parentEmail = normalizeOptionalEmail($parentComment['email'] ?? null);
+        if ($parentEmail === null || !isValidEmailAddress($parentEmail)) {
+            error_log("Reply notification skipped: parent comment has no valid e-mail address.");
+            return;
+        }
         try {
             $translations = readTranslations(
                 $new_comment['language'] ?? null
@@ -467,7 +513,8 @@ function sendNotificationToParentAuthorViaMail($new_comment){
             return;
         }
 
-        $parentAuthor = $parentComment['author'];
+        // author is stored HTML-escaped for the widget; the mail is text/plain
+        $parentAuthor = htmlspecialchars_decode($parentComment['author'], ENT_COMPAT);
         $author = $new_comment['author'];
         $unsubscribeUrl = BASE_URL . "unsubscribe.php?commentId=".$parentComment["id"]."&unsubscribeToken=".$parentComment["unsubscribe_token"];
         $commentUrl = createCommentUrl($new_comment);
@@ -483,7 +530,8 @@ function sendNotificationToParentAuthorViaMail($new_comment){
         $content .= $translations['message'].":\n";
         $content .= $new_comment["content"] . "\n\n";
         $content .= $translations['unsubscribeDescription']."\n".$unsubscribeUrl;
-        sendMail($parentComment['email'], $new_comment['author'], "dontReply@dontReply.com", $content, $subject);
+        // no Reply-To: the reply author's address must not be disclosed to the parent author
+        sendMail($parentEmail, $subject, $content, $author);
     }
 }
 
@@ -492,21 +540,95 @@ function createCommentUrl($comment): string {
     return $url;
 }
 
-function sendMail($toMail, $fromName, $fromEmail, $message, $subject){
-    foreach ([$toMail, $fromName, $fromEmail, $subject] as $headerValue) {
+function sendMail($toMail, $subject, $message, $fromName, $replyToEmail = null){
+    if (!isValidEmailAddress($toMail)) {
+        error_log("Blocked notification mail with an invalid recipient.");
+        return;
+    }
+    foreach ([$fromName, $subject] as $headerValue) {
         if ($headerValue !== null && containsMailHeaderNewline($headerValue)) {
             error_log("Blocked notification mail with an unsafe header value.");
             return;
         }
     }
+    if ($replyToEmail !== null && !isValidEmailAddress($replyToEmail)) {
+        $replyToEmail = null;
+    }
 
-    $from = (isset($fromEmail) and !empty($fromEmail)) ? "$fromName<{$fromEmail}>" : "$fromName";
-    $headers = "From: {$from}\n";
+    mail($toMail, encodeMailHeaderText($subject), $message, buildMailHeaders($fromName, $replyToEmail));
+}
+
+function buildMailHeaders($fromName, $replyToEmail = null): string {
+    $headers = "From: " . formatMailbox($fromName, notificationSenderAddress()) . "\n";
+    if ($replyToEmail !== null) {
+        $headers .= "Reply-To: {$replyToEmail}\n";
+    }
     $headers .= "Mime-Version: 1.0\n";
     $headers .= "Content-Type: text/plain; charset=UTF-8\n";
     $headers .= "Content-Transfer-Encoding: 8bit\n";
     $headers .= "X-Mailer: PHP ".phpversion();
-    mail($toMail, $subject, $message, $headers);
+    return $headers;
+}
+
+/**
+ * Address the notifications are sent from. It should belong to a domain this server may send for (SPF).
+ * Falls back to noreply@<host of BASE_URL> for configurations without MAIL_FROM_ADDRESS.
+ */
+function notificationSenderAddress(): string {
+    if (defined('MAIL_FROM_ADDRESS') && isValidEmailAddress(constant('MAIL_FROM_ADDRESS'))) {
+        return constant('MAIL_FROM_ADDRESS');
+    }
+    $host = parse_url(BASE_URL, PHP_URL_HOST);
+    if (!is_string($host) || $host === '') {
+        $host = 'localhost';
+    }
+    return 'noreply@' . strtolower($host);
+}
+
+/**
+ * "Display Name" <address>. The name is user input: quoted when ASCII, an RFC 2047
+ * encoded-word otherwise, so characters like , < > " cannot change the address list.
+ */
+function formatMailbox($displayName, string $address): string {
+    $displayName = is_string($displayName) ? trim($displayName) : '';
+    if ($displayName === '') {
+        return $address;
+    }
+    if (isPrintableAscii($displayName)) {
+        return '"' . addcslashes($displayName, '"\\') . '" <' . $address . '>';
+    }
+    return encodeMailHeaderText($displayName) . ' <' . $address . '>';
+}
+
+/**
+ * RFC 2047 "B" encoding for non-ASCII header text (e.g. Korean names or subjects).
+ * Splits on character boundaries so each encoded-word stays within 75 characters.
+ */
+function encodeMailHeaderText(string $text): string {
+    if (isPrintableAscii($text)) {
+        return $text;
+    }
+    $characters = preg_split('//u', $text, -1, PREG_SPLIT_NO_EMPTY);
+    if ($characters === false) {
+        $characters = str_split($text);
+    }
+    $words = [];
+    $chunk = '';
+    foreach ($characters as $character) {
+        if ($chunk !== '' && strlen($chunk . $character) > 45) {
+            $words[] = '=?UTF-8?B?' . base64_encode($chunk) . '?=';
+            $chunk = '';
+        }
+        $chunk .= $character;
+    }
+    if ($chunk !== '') {
+        $words[] = '=?UTF-8?B?' . base64_encode($chunk) . '?=';
+    }
+    return implode(' ', $words);
+}
+
+function isPrintableAscii(string $value): bool {
+    return preg_match('/^[\x20-\x7E]*$/D', $value) === 1;
 }
 
 function find_parent_author_email($parentCommentId) {

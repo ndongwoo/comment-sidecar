@@ -15,6 +15,7 @@ from assertpy import assert_that, fail
 UNSUBSCRIBE_SUCCESS_MSG = "unsubscribed successfully"
 UNSUBSCRIBE_ERROR_MSG = "Nothing has been updated. Either the comment doesn't exist or the unsubscribe token is invalid."
 ADMIN_EMAIL = 'test@localhost.de'
+NOTIFICATION_SENDER = 'noreply@localhost' # default: noreply@<host of BASE_URL in src/config.php>
 DEFAULT_PATH = "/blogpost1/"
 DEFAULT_SITE = "https://petersworld.com"
 ERROR_MESSAGE_MISSING_SITE_PATH = "Please submit both query parameters 'site' and 'path'"
@@ -256,7 +257,8 @@ def test_POST_blank_fields(field):
 
 def test_POST_to_long_fields():
     post_comment_to_long_field_and_assert_error('author', 40)
-    post_comment_to_long_field_and_assert_error('email', 40)
+    post_comment_to_long_field_and_assert_error('content', 10000)
+    post_comment_to_long_email_and_assert_error(40)
     post_comment_to_long_field_and_assert_error('site', 255)
     post_comment_to_long_field_and_assert_error('path', 170)
 
@@ -286,7 +288,9 @@ def test_email_notification_after_successful_POST():
     assert_that(headers['Content-Transfer-Encoding'][0]).is_equal_to('8bit')
     assert_that(headers['Content-Type'][0]).is_equal_to('text/plain; charset=UTF-8')
     assert_that(headers['Mime-Version'][0]).is_equal_to('1.0')
-    assert_that(headers['From'][0]).is_equal_to('{}<{}>'.format(post_payload['author'], post_payload['email']))
+    # sent from this server's own address; the commenter is reachable via Reply-To
+    assert_that(headers['From'][0]).is_equal_to('"{}" <{}>'.format(post_payload['author'], NOTIFICATION_SENDER))
+    assert_that(headers['Reply-To'][0]).is_equal_to(post_payload['email'])
     assert_that(headers['Subject'][0]).is_equal_to('Comment by {} on {}'.format(post_payload['author'], post_payload['path']))
     assert_that(headers['To'][0]).is_equal_to(ADMIN_EMAIL)
 
@@ -334,7 +338,7 @@ def test_subscription_mail_on_reply():
     reply["path"] = path
     reply["site"] = site
     reply["content"] = "Root, I disagree!"
-    reply["email"] = "reply@reply.com!"
+    reply["email"] = "reply@reply.com"
     reply["author"] = "Replyer"
     post_comment(reply)
 
@@ -369,7 +373,7 @@ def test_subscription_no_mail_on_reply_if_no_parent_mail_defined():
     reply_payload = create_post_payload()
     reply_payload["replyTo"] = root_id
     reply_payload["content"] = "Root, I disagree!"
-    reply_payload["email"] = "reply@reply.com!"
+    reply_payload["email"] = "reply@reply.com"
     reply_payload["author"] = "Replyer"
     post_comment(reply_payload)
 
@@ -389,7 +393,7 @@ def test_subscription_no_mail_on_reply_if_unsubscribed():
     reply_payload = create_post_payload()
     reply_payload["replyTo"] = root_id
     reply_payload["content"] = "Root, I disagree!"
-    reply_payload["email"] = "reply@reply.com!"
+    reply_payload["email"] = "reply@reply.com"
     reply_payload["author"] = "Replyer"
     post_comment(reply_payload)
 
@@ -557,6 +561,19 @@ def post_comment_with_blank_field_and_assert_error(blank_field: str):
     response = post_comment(post_payload, assert_success=False)
     assert_that(response.status_code).is_equal_to(400)
     assert_that(response.json()['message']).is_equal_to(blank_field + " is missing, empty or blank")
+
+def post_comment_to_long_email_and_assert_error(max_length: int):
+    # the e-mail must also be well-formed, so "x" * n cannot be used as in the generic helper
+    domain = "@example.com"
+    post_payload = create_post_payload()
+    post_payload['email'] = "x" * (max_length + 1 - len(domain)) + domain
+    response = post_comment(post_payload, assert_success=False)
+    assert_that(response.json()['message']).is_equal_to("email value exceeds maximal length of " + str(max_length))
+    assert_that(response.status_code).is_equal_to(400)
+
+    post_payload['email'] = "x" * (max_length - len(domain)) + domain
+    response = post_comment(post_payload)
+    assert_that(response.status_code).is_equal_to(201)
 
 def post_comment_to_long_field_and_assert_error(field: str, max_length: int):
     post_payload = create_post_payload()
