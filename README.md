@@ -7,7 +7,7 @@ comment-sidecar is a **lightweight, tracking-free, self-hosted comment service**
 # Features
 
 - Tracking-free and fast. The comment-sidecar only needs two additional requests. Contrary, Disqus leads to **110 additional requests**. Read [here](http://donw.io/post/github-comments/) for more details about Disqus' tracking greed and performance impact.
-- Privacy and data protection. comment-sidecar only saves the data that is required. The e-mail is optional, only used for notifications and will be deleted if the users unsubscribes from notifications. The IP is only saved for a short amount of time and can't be traced back to the e-mail. It's only used to enable rate limiting. 
+- Privacy and data protection. comment-sidecar only saves the data that is required. The e-mail is optional, only used for notifications and will be deleted if the users unsubscribes from notifications. For rate limiting, the application database stores only a short-lived keyed HMAC of the client IP rather than the raw IP. Web-server or hosting-provider access logs are separate and may still contain client IP addresses depending on server configuration.
 - Easy to integrate. Just a simple Javascript call. This makes it easy to use the comment-sidecar in conjunction with static site generators like **Hugo** or Jekyll. You don't have to integrate PHP code in the generated HTML files.
 - Lightweight: No additional PHP or JavaScript dependencies. Just drop the files on your web server and you are good to go.
 - No performance impact on TTFB (Time To First Byte), because the comments are loaded asynchronously.
@@ -17,10 +17,10 @@ comment-sidecar is a **lightweight, tracking-free, self-hosted comment service**
     - Users receive Mail if there is an direct reply to their comment.
 - Use one comment-sidecar installation for multiple sites.
 - Replying to a comment is supported.
-- Multi-language support (pull requests adding more languages are highly welcome).
+- Multi-language support with per-embed language selection. Bundled translations: English (`en`), German (`de`), Dutch (`nl`), and Korean (`ko`).
 - Customizable form HTML
 - Import existing Disqus comments.
-- Simple rate limiting based on the IP address (`$_SERVER['REMOTE_ADDR']`)
+- Simple rate limiting based on a keyed HMAC of `$_SERVER['REMOTE_ADDR']`; the application rate-limit table does not store the raw IP.
 
 # What's Different to Disqus
 
@@ -56,19 +56,36 @@ Now open [`http://localhost/playground.html`](http://localhost/playground.html) 
 
 Create a MySQL database and note the credentials. 
 
-Create the required tables and the index. Therefore, execute the SQL statements in  [`sql/init.sql`](https://github.com/phauer/comment-sidecar/blob/master/sql/init.sql) 
+For a fresh installation, create the required tables and indexes by executing [`sql/init.sql`](sql/init.sql).
 
-Copy the whole content of the `src` directory (except `playground.html`) to your web space. You can put it wherever you like. Just remember the path. The following example assumes that all files are put in the root directory `/`.
+If you are upgrading an existing comment-sidecar installation that already contains comments, **do not run `sql/init.sql` again**, because that script recreates the tables. Back up the database first and run the applicable migrations exactly once, in order:
+
+```text
+sql/migrations/001_add_page_id.sql
+sql/migrations/002_widen_site.sql
+sql/migrations/003_widen_unsubscribe_token.sql
+sql/migrations/004_pseudonymize_rate_limit_ips.sql
+sql/migrations/005_widen_path_and_email.sql
+```
+
+The first migration adds a nullable `page_id` column and its lookup index. The second widens `site` so public site base URLs up to 255 characters can be used. The third widens the unsubscribe-token column before R2 starts generating 64-character cryptographically secure tokens. Existing 10-character unsubscribe tokens remain valid. The fourth migration discards the ephemeral legacy rate-limit rows containing raw IP addresses, renames the column to `ip_hash`, and makes it unique so rate-limit reservation is atomic. The fifth widens `path` to 500 characters (percent-encoded non-ASCII URLs, e.g. Korean slugs) and `email` to 254 characters; the PHP code accepts these lengths, so apply it before deploying that code. If you already completed the earlier migrations, run only the migrations you have not yet applied, in numeric order, before deploying the matching PHP files.
+
+Copy the application files from the `src` directory to your web space. Do not deploy the playground HTML files. If you are upgrading an older installation, also delete any previously deployed `phpinfo.php`; it is a diagnostic endpoint and should not be exposed on a production server. The following example assumes that the application files are put in the root directory `/`.
 
 Open `config.php` and configure it:
 
 ```php
 <?php
-const LANGUAGE = "en"; # see the `translations` folder for supported languages
-const SITE = "mydomain.com"; # key for this site to identity comments of this site
+const LANGUAGE = "en"; # default/fallback language; individual embeds may use ?lang=<code>
+const SITE = "https://www.example.com"; # legacy fallback if an embed does not provide data-site; browser writes require an absolute http(s) URL
 const E_MAIL_FOR_NOTIFICATIONS = "your.email@domain.com"; # admin mail that will receive a notification e-mail after every new comment
 const BASE_URL = "http://mydomain.com/"; # base url of the comment-sidecar backend. can differ from the embedding site.
-const ALLOWED_ACCESSING_SITES = [ "http://domainA.com", "http://domainB.com" ]; # sites that are allowed to access the backend (required when the backend is deployed on a different domain than the embedding site.)
+const ALLOWED_ACCESSING_SITES = [ "https://site-a.example", "https://site-b.example" ]; # browser origins allowed to access the backend; POST Origin must also match the origin of data-site/SITE
+const BLOCKED_IP_CIDRS = [
+    "77.238.0.0/16",
+    "87.199.0.0/16",
+    "89.110.0.0/16",
+]; # optional POST denylist; keep [] if unused
 
 const DB_HOST = 'localhost'; # to access from host system, use 127.0.0.1
 const DB_NAME = 'wb3d23s';
@@ -80,28 +97,84 @@ const FORM_TEMPLATE = "bootstrap-default"; # see the `form-templates` folder for
 const BUTTON_CSS_CLASSES_ADD_COMMENT = "btn btn-link"; # css classes for the button. bootstrap: "btn btn-link". bulma: "button is-link"
 const BUTTON_CSS_CLASSES_REPLY = "btn btn-link"; # css classes for the button. bootstrap: "btn btn-link". bulma: "button is-link is-small"
 
-const RATE_LIMIT_THRESHOLD_SECONDS = "60"; # how long a user (defined by their IP) have to wait until they can comment again
+const RATE_LIMIT_THRESHOLD_SECONDS = "60"; # how long a user (defined by their pseudonymous IP hash) has to wait until they can comment again
+const RATE_LIMIT_HASH_KEY = "replace-with-a-long-random-secret"; # secret HMAC key; keep private and stable across deployments
 const UNSUBSCRIBE_DELAY_SECONDS = "2"; # artificially delay responses of the unsubscribe link to delay brute force attacks.
 ```
 
-Open the HTML file where you like to embed the comments. Insert the following snippet and set the correct path of the `comment-sidecar-js-delivery.php` file.
+`BLOCKED_IP_CIDRS` is an optional server-side denylist for comment POSTs. Use standard CIDR notation rather than wildcard notation. For example, `77.238.*.*`, `87.199.*.*`, and `89.110.*.*` become `77.238.0.0/16`, `87.199.0.0/16`, and `89.110.0.0/16`. A `/16` covers 65,536 IPv4 addresses, so only block a whole range when that breadth is intentional. IPv6 CIDRs are also supported.
+
+The denylist compares the request's `REMOTE_ADDR` in memory before the comment body is processed. It does not add raw IP storage to the application database and deliberately does not trust `X-Forwarded-For` by default.
+
+Open the HTML file where you would like to embed the comments. The preferred embed format is:
 
 ```html
 <aside id="comment-sidecar"></aside>
-<script type="text/javascript">
-    (function() {
-        const scriptNode = document.createElement('script');
-        scriptNode.type = 'text/javascript';
-        scriptNode.async = true;
-        scriptNode.src = 'http://domainC.com/comment-sidecar-js-delivery.php'; // adjust to the correct path
-        (document.getElementsByTagName('head')[0] || document.getElementsByTagName('body')[0]).appendChild(scriptNode);
-    })();
+<script
+    async
+    src="https://comments.example.com/comment-sidecar-js-delivery.php?lang=ko"
+    data-site="https://www.example.com"
+    data-page-id="article-2026-001">
 </script>
 ```
 
+### Language selection
+
+The widget language can be selected independently for each embed by adding `?lang=<code>` to `comment-sidecar-js-delivery.php`. The bundled translations are `en`, `de`, `nl`, and `ko`. For example, `?lang=ko` serves the Korean widget while another site using the same backend can request `?lang=en`.
+
+If `lang` is omitted, `LANGUAGE` from `config.php` is used as the default. Locale variants fall back to their base language when available, so `?lang=ko-KR` resolves to `ko`. An unavailable but syntactically valid language code falls back to the configured default.
+
+Additional languages can be added by creating `src/translations/<code>.php` with the same translation keys as the bundled files. The resolved language is also sent with comment POSTs so reply-notification e-mails use the language of the current widget. The language is not stored with the comment.
+
+`data-site` identifies the site that owns the comment thread. When notification links are used, use an absolute public HTTP(S) site URL such as `https://www.example.com` because comment-sidecar combines the site value with the current page path when it builds links. The value may be up to 255 characters.
+
+For browser POST requests, R2 also treats the HTTP `Origin` header as a namespace-isolation signal. The origin must be present in `ALLOWED_ACCESSING_SITES`, and its normalized `scheme://host[:port]` must match the origin of `data-site` (or the fallback `SITE`). This prevents one allowed browser site from posting into another site's comment namespace. Requests without an `Origin` header remain supported for direct/server-to-server clients; therefore this control is browser isolation, not API authentication.
+
+`data-page-id` is a stable identifier for the page's comment thread. It should not change when the page URL changes. For example, a page may move from `/blog/old-title/` to `/articles/new-title/` while retaining:
+
+```html
+data-page-id="article-2026-001"
+```
+
+Comments posted before and after that URL change will then belong to the same explicit thread.
+
+The current `location.pathname` is still sent when a comment is posted. This lets comment-sidecar build links to the current page while `data-page-id` provides the stable thread identity.
+
+For backwards compatibility:
+
+- if `data-page-id` is omitted, comment-sidecar uses the historical `site + location.pathname` thread key;
+- if `data-site` is omitted, the `SITE` value from `config.php` is used.
+
+Existing installations can therefore adopt explicit page IDs incrementally.
+
+R2 browser-origin binding requires `data-site`/`SITE` to be an absolute HTTP(S) URL for browser writes. If an older installation used a schemeless site key such as `mydomain.com`, migrate that key to the public URL before enabling the new R2 PHP code for browser commenting.
+
+`data-site` is also part of the thread identity. Existing comments keep the exact `site` value that was used when they were created. If an existing installation used a legacy value such as `mydomain.com`, migrate the stored site key before switching to a different value such as `https://www.example.com`:
+
+```sql
+UPDATE comments
+SET site = 'https://www.example.com'
+WHERE site = 'mydomain.com';
+```
+
+Changing `data-site` without migrating the stored rows creates a different thread namespace, so the old comments will not be found by the new site key.
+
+### Migrating an existing path-based thread
+
+Adding the database column does not automatically assign page IDs to existing comments. After keeping the existing site key or migrating it as described above, if a page already has comments and you want to switch that page to an explicit `data-page-id`, first back up the database and assign the same page ID to that existing thread, for example:
+
+```sql
+UPDATE comments
+SET page_id = 'article-2026-001'
+WHERE site = 'https://www.example.com'
+  AND path = '/blog/old-title/';
+```
+
+After that, the page can move to a different URL while continuing to use `data-page-id="article-2026-001"`.
+
 Optionally, you can include `comment-sidecar-basic.css` in the HTML header to get some basic styling. Or you can simply copy its content to your own CSS file in order to avoid a additional HTTP request.
 
-A complete example for the frontend can be found in [`src/playground.html`](https://github.com/phauer/comment-sidecar/blob/master/src/playground.html).
+A complete example for the frontend can be found in [`src/playground.html`](src/playground.html).
 
 # Import Existing Disqus Comments into Comment-Sidecar
 
@@ -118,8 +191,10 @@ poetry shell
 python import/import_disqus_comments.py --help 
 
 # execute the command
-python import/import_disqus_comments.py --disqus_xml_file phauer.xml --site_url https://phauer.com --cs_site_key phauer.com --db_host db_host --db_port 3306 --db_user db_user --db_password db_password --db_name db_name
-``` 
+python import/import_disqus_comments.py --disqus_xml_file phauer.xml --site_url https://phauer.com --cs_site_key https://phauer.com --db_host db_host --db_port 3306 --db_user db_user --db_password db_password --db_name db_name
+```
+
+The importer stores imported author names and comment bodies using the same HTML-escaping invariant as the HTTP comment endpoint, uses `utf8mb4`, and creates imported comments as unsubscribed because the Disqus import does not import notification e-mail addresses. For R2 browser-origin binding, use an absolute HTTP(S) URL for `--cs_site_key`.
 
 # Privacy Policy
 
@@ -133,7 +208,7 @@ When using comment-sidecar, you might add the following to your declaration:
 >
 > You can contact us, if you want us to remove your e-mail or the whole comment from our database.
 >
-> Additionally, we store your IP address for a short amount of time (usually a couple of days). Your IP is not stored together with your name, e-mail or comment and can never be traced back to your personal data. We only use the IP to implement rate limiting and spam protection. After these short time, we will remove your IP from our database.
+> Additionally, for rate limiting we store a short-lived keyed HMAC-SHA256 value derived from your IP address. The comment-sidecar application rate-limit table does not store the raw IP address, and the pseudonymous value is stored separately from your comment data. The retention window is controlled by the site's rate-limit configuration. Web-server or hosting-provider access logs are separate and may still contain your IP address depending on the server configuration.
 
 # Development
 
@@ -210,4 +285,4 @@ Use host `127.0.0.1` instead of `localhost`! Port `3306`. Database `comment-side
 
 ## Debugging with IntelliJ IDEA/PhpStorm
 
-A tutorial for set up remote debugging of PHP code executed in a Docker container can be found [here](https://blog.philipphauer.de/debug-php-docker-container-idea-phpstorm/). 
+A tutorial for set up remote debugging of PHP code executed in a Docker container can be found [here](https://blog.philipphauer.de/debug-php-docker-container-idea-phpstorm/).

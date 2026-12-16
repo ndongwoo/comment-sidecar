@@ -13,6 +13,8 @@ $translations = array(
     'noCommentsYet' => 'Er zijn nog geen reacties',
     'successMessage' => 'Je reactie is toegevoegd.',
     'failMessage' => "Kon je reactie niet toevoegen. Fout: ",
+    'loadFailMessage' => 'Reacties konden niet worden geladen.',
+    'networkError' => 'Netwerkfout.',
 
     'dateString' => '{} geleden',
     'years' => 'jaren',
@@ -24,6 +26,7 @@ $translations = array(
 
     # reply notification e-mail
     'subject' => 'Antwoord op je reactie van {}',
+    'greeting' => 'Hallo {}',
     'introduction' => 'er is een antwoord op je reactie.',
     'author' => 'Auteur',
     'message' => 'Bericht',

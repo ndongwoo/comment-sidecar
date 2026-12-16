@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 import re
 
 import pytest
@@ -14,25 +15,48 @@ from assertpy import assert_that, fail
 UNSUBSCRIBE_SUCCESS_MSG = "unsubscribed successfully"
 UNSUBSCRIBE_ERROR_MSG = "Nothing has been updated. Either the comment doesn't exist or the unsubscribe token is invalid."
 ADMIN_EMAIL = 'test@localhost.de'
+NOTIFICATION_SENDER = 'noreply@localhost' # default: noreply@<host of BASE_URL in src/config.php>
 DEFAULT_PATH = "/blogpost1/"
 DEFAULT_SITE = "https://petersworld.com"
 ERROR_MESSAGE_MISSING_SITE_PATH = "Please submit both query parameters 'site' and 'path'"
 INVALID_QUERY_PARAMS_UNSUBSCRIBE = "Please submit both query parameters 'commentId' and 'unsubscribeToken'"
-COMMENT_SIDECAR_URL = 'http://localhost/comment-sidecar.php'
-UNSUBSCRIBE_URL = 'http://localhost/unsubscribe.php'
-MAILHOG_BASE_URL = 'http://localhost:8025/api/'
+COMMENT_SIDECAR_BASE_URL = os.environ.get(
+    'COMMENT_SIDECAR_BASE_URL', 'http://localhost'
+).rstrip('/')
+COMMENT_SIDECAR_URL = f'{COMMENT_SIDECAR_BASE_URL}/comment-sidecar.php'
+UNSUBSCRIBE_URL = f'{COMMENT_SIDECAR_BASE_URL}/unsubscribe.php'
+
+COMMENT_SIDECAR_PUBLIC_BASE_URL = os.environ.get(
+    'COMMENT_SIDECAR_PUBLIC_BASE_URL', 'http://localhost'
+).rstrip('/')
+UNSUBSCRIBE_PUBLIC_URL = f'{COMMENT_SIDECAR_PUBLIC_BASE_URL}/unsubscribe.php'
+
+MAILHOG_BASE_URL = os.environ.get(
+    'MAILHOG_BASE_URL', 'http://localhost:8025/api/'
+)
 MAILHOG_MESSAGES_URL = MAILHOG_BASE_URL + 'v2/messages'
-MYSQLDB_CONNECTION = {'host': '127.0.0.1', 'port': 3306, 'user': 'root', 'passwd': 'root', 'db': 'comment-sidecar'}
+
+MYSQLDB_CONNECTION = {
+    'host': '127.0.0.1',
+    'port': int(os.environ.get('MYSQL_PORT', '3306')),
+    'user': 'root',
+    'passwd': 'root',
+    'db': 'comment-sidecar',
+}
 
 @pytest.fixture(scope="module", autouse=True)
 def db():
-    # first, run `docker-compose up`
+    # Docker initializes sql/init.sql through /docker-entrypoint-initdb.d.
+    # Verify that the expected schema is present instead of executing the
+    # multi-statement initialization script again through mysql-connector.
     db = connect(**MYSQLDB_CONNECTION)
     cur = db.cursor()
-    with get_file_path('sql/init.sql').open('r') as sql:
-        query = "".join(sql.readlines())
-        cur.execute(query)
-    return db
+    cur.execute("SELECT 1 FROM comments LIMIT 1;")
+    cur.fetchall()
+    cur.execute("SELECT 1 FROM ip_addresses LIMIT 1;")
+    cur.fetchall()
+    cur.close()
+    db.close()
 
 @pytest.fixture(scope="function", autouse=True)
 def before_each():
@@ -42,7 +66,7 @@ def before_each():
     cur.execute("TRUNCATE TABLE ip_addresses;")
     set_rate_limit_threshold(seconds=0)
 
-@pytest.mark.parametrize("queryParams", {'', 'site=&path=', 'site=domain.com', 'path=blogpost1'})
+@pytest.mark.parametrize("queryParams", ['', 'site=&path=', 'site=domain.com', 'path=blogpost1'])
 def test_GET_invalid_query_params(queryParams):
     response = requests.get(f'{COMMENT_SIDECAR_URL}?{queryParams}')
     assert_that(response.status_code).is_equal_to(400)
@@ -233,9 +257,10 @@ def test_POST_blank_fields(field):
 
 def test_POST_to_long_fields():
     post_comment_to_long_field_and_assert_error('author', 40)
-    post_comment_to_long_field_and_assert_error('email', 40)
-    post_comment_to_long_field_and_assert_error('site', 40)
-    post_comment_to_long_field_and_assert_error('path', 170)
+    post_comment_to_long_field_and_assert_error('content', 10000)
+    post_comment_to_long_email_and_assert_error(254)
+    post_comment_to_long_field_and_assert_error('site', 255)
+    post_comment_to_long_field_and_assert_error('path', 500)
 
 def test_POST_spam_protection_set_url_is_spam():
     post_payload = create_post_payload()
@@ -263,7 +288,9 @@ def test_email_notification_after_successful_POST():
     assert_that(headers['Content-Transfer-Encoding'][0]).is_equal_to('8bit')
     assert_that(headers['Content-Type'][0]).is_equal_to('text/plain; charset=UTF-8')
     assert_that(headers['Mime-Version'][0]).is_equal_to('1.0')
-    assert_that(headers['From'][0]).is_equal_to('{}<{}>'.format(post_payload['author'], post_payload['email']))
+    # sent from this server's own address; the commenter is reachable via Reply-To
+    assert_that(headers['From'][0]).is_equal_to('"{}" <{}>'.format(post_payload['author'], NOTIFICATION_SENDER))
+    assert_that(headers['Reply-To'][0]).is_equal_to(post_payload['email'])
     assert_that(headers['Subject'][0]).is_equal_to('Comment by {} on {}'.format(post_payload['author'], post_payload['path']))
     assert_that(headers['To'][0]).is_equal_to(ADMIN_EMAIL)
 
@@ -311,7 +338,7 @@ def test_subscription_mail_on_reply():
     reply["path"] = path
     reply["site"] = site
     reply["content"] = "Root, I disagree!"
-    reply["email"] = "reply@reply.com!"
+    reply["email"] = "reply@reply.com"
     reply["author"] = "Replyer"
     post_comment(reply)
 
@@ -328,7 +355,7 @@ def test_subscription_mail_on_reply():
         .has_to(parent["email"])
 
     unsubscribe_token = retrieve_unsubscribe_token_from_db(parent_id)
-    unsubscribe_link = "{}?commentId={}&unsubscribeToken={}".format(UNSUBSCRIBE_URL, parent_id, unsubscribe_token)
+    unsubscribe_link = "{}?commentId={}&unsubscribeToken={}".format(UNSUBSCRIBE_PUBLIC_URL, parent_id, unsubscribe_token)
     link_to_site = "{}{}#comment-sidecar".format(site, path)
     assert_that(mail["body"]).contains(reply["content"])\
         .contains(unsubscribe_link)\
@@ -346,7 +373,7 @@ def test_subscription_no_mail_on_reply_if_no_parent_mail_defined():
     reply_payload = create_post_payload()
     reply_payload["replyTo"] = root_id
     reply_payload["content"] = "Root, I disagree!"
-    reply_payload["email"] = "reply@reply.com!"
+    reply_payload["email"] = "reply@reply.com"
     reply_payload["author"] = "Replyer"
     post_comment(reply_payload)
 
@@ -366,7 +393,7 @@ def test_subscription_no_mail_on_reply_if_unsubscribed():
     reply_payload = create_post_payload()
     reply_payload["replyTo"] = root_id
     reply_payload["content"] = "Root, I disagree!"
-    reply_payload["email"] = "reply@reply.com!"
+    reply_payload["email"] = "reply@reply.com"
     reply_payload["author"] = "Replyer"
     post_comment(reply_payload)
 
@@ -471,7 +498,11 @@ def retrieve_unsubscribe_token_from_db(comment_id):
     return cur.fetchone()[0]
 
 def unsubscribe(comment_id, unsubscribe_token):
-    response = requests.get(url='{}?commentId={}&unsubscribeToken={}&XDEBUG_SESSION_START=IDEA_DEBUG'.format(UNSUBSCRIBE_URL, comment_id, unsubscribe_token))
+    # the link in the mail only shows a confirmation page; the form POST unsubscribes
+    confirmation = requests.get(url='{}?commentId={}&unsubscribeToken={}'.format(UNSUBSCRIBE_URL, comment_id, unsubscribe_token))
+    assert_that(confirmation).has_status_code(200)
+    assert_that(confirmation.text).contains('method="post"')
+    response = requests.post(url=UNSUBSCRIBE_URL, data={'commentId': comment_id, 'unsubscribeToken': unsubscribe_token})
     assert_that(response).has_status_code(200)
     return response
 
@@ -534,6 +565,33 @@ def post_comment_with_blank_field_and_assert_error(blank_field: str):
     response = post_comment(post_payload, assert_success=False)
     assert_that(response.status_code).is_equal_to(400)
     assert_that(response.json()['message']).is_equal_to(blank_field + " is missing, empty or blank")
+
+def post_comment_to_long_email_and_assert_error(max_length: int):
+    # the e-mail must also be well-formed, so "x" * n cannot be used as in the generic helper
+    post_payload = create_post_payload()
+    post_payload['email'] = email_address_of_length(max_length + 1)
+    response = post_comment(post_payload, assert_success=False)
+    assert_that(response.json()['message']).is_equal_to("email value exceeds maximal length of " + str(max_length))
+    assert_that(response.status_code).is_equal_to(400)
+
+    post_payload['email'] = email_address_of_length(max_length)
+    response = post_comment(post_payload)
+    assert_that(response.status_code).is_equal_to(201)
+
+def email_address_of_length(length: int) -> str:
+    # well-formed: local part <= 64 characters, domain labels <= 63 characters
+    local_part = "x" * 10
+    domain_length = length - len(local_part) - 1 - len(".com")
+    labels = []
+    while domain_length > 0:
+        label_length = min(63, domain_length)
+        if domain_length - label_length == 1: # avoid a dot without a following label
+            label_length -= 1
+        labels.append("d" * label_length)
+        domain_length -= label_length + 1 # +1 for the separating dot
+    address = local_part + "@" + ".".join(labels) + ".com"
+    assert len(address) == length, address
+    return address
 
 def post_comment_to_long_field_and_assert_error(field: str, max_length: int):
     post_payload = create_post_payload()
@@ -612,4 +670,3 @@ def get_file_path(path):
 
 if __name__ == '__main__':
     unittest.main()
-

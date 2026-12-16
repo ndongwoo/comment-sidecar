@@ -13,6 +13,8 @@ $translations = array(
     'noCommentsYet' => 'Noch keine Kommentare. Sei der erste!',
     'successMessage' => 'Kommentar erfolgreich abgesendet.',
     'failMessage' => 'Kommentar konnte nicht gesendet werden. Grund: ',
+    'loadFailMessage' => 'Kommentare konnten nicht geladen werden.',
+    'networkError' => 'Netzwerkfehler.',
 
     'dateString' => 'vor {}',
     'years' => 'Jahren',
@@ -24,6 +26,7 @@ $translations = array(
 
     # reply notification e-mail
     'subject' => 'Antwort auf dein Kommentar von {}',
+    'greeting' => 'Hallo {}',
     'introduction' => 'es gibt eine Antwort auf dein Kommentar.',
     'author' => 'Autor',
     'message' => 'Nachricht',
