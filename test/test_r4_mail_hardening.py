@@ -196,6 +196,27 @@ def test_long_non_ascii_subject_is_split_into_valid_encoded_words():
     assert decoded_header(mail, "Subject") == f"Comment by {author} on /mail-test/"
 
 
+def test_long_path_is_shortened_in_subject_but_complete_in_body():
+    author = "가" * 40
+    path = "/" + "한" * 499  # longest accepted path, raw non-ASCII
+    response = post(payload(author=author, path=path))
+    assert response.status_code == 201, response.text
+
+    [mail] = mails()
+    assert len("Subject: " + header(mail, "Subject")) <= 998
+    assert decoded_header(mail, "Subject") == f"Comment by {author} on {path[:79]}…"
+    assert f"Path: {path}" in decoded_body(mail)
+
+
+def test_empty_reply_to_is_stored_as_root_comment():
+    response = post(payload(replyTo=""))
+    assert response.status_code == 201, response.text
+
+    assert execute("SELECT reply_to FROM comments")[0][0] is None
+    [mail] = mails()
+    assert header(mail, "To") == ADMIN_EMAIL
+
+
 def create_parent(author, email):
     response = post(payload(author=author, email=email, content="parent"))
     assert response.status_code == 201, response.text

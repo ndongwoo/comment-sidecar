@@ -51,7 +51,7 @@ function main() {
                 // the comment is stored: a failing notification must not turn this into an error
                 // response, or the commenter retries and runs into the rate limit
                 sendNotificationSafely('sendNotificationToAdminViaMail', $comment);
-                if (isset($comment["replyTo"])){
+                if (hasReplyTarget($comment)){
                     sendNotificationSafely('sendNotificationToParentAuthorViaMail', $comment);
                 }
                 http_response_code(201);
@@ -327,13 +327,21 @@ function validateReplyTarget($comment) {
     }
 }
 
+/**
+ * replyTo is optional: missing, null and "" all mean "not a reply" (as in checkReplyToValue()).
+ * "" must not reach the INSERT: the int column rejects it in strict SQL mode.
+ */
+function hasReplyTarget($comment): bool {
+    return isset($comment['replyTo']) && $comment['replyTo'] !== '';
+}
+
 function createComment($comment) {
     try {
         $stmt = Database::getConnection()->prepare("INSERT INTO comments (author, email, content, reply_to, site, path, page_id, subscribed, unsubscribe_token) VALUES (:author, :email, :content, :reply_to, :site, :path, :page_id, :subscribed, :unsubscribe_token);");
         $author = htmlspecialchars($comment["author"], ENT_COMPAT | ENT_SUBSTITUTE, 'UTF-8');
         $content = htmlspecialchars($comment["content"], ENT_COMPAT | ENT_SUBSTITUTE, 'UTF-8');
         $email = normalizeOptionalEmail($comment["email"] ?? null);
-        $replyTo = $comment["replyTo"] ?? null;
+        $replyTo = hasReplyTarget($comment) ? $comment["replyTo"] : null;
         $pageId = null;
         if (isset($comment["pageId"])
             && is_string($comment["pageId"])
@@ -522,6 +530,19 @@ function utf8Length($value) {
     return $length;
 }
 
+const SUBJECT_PATH_MAX_LENGTH = 80;
+
+/**
+ * At most $maxLength characters (UTF-8 aware); a shortened text ends with "…".
+ */
+function truncateText(string $text, int $maxLength): string {
+    if (utf8Length($text) <= $maxLength) {
+        return $text;
+    }
+    preg_match('/^.{0,' . ($maxLength - 1) . '}/us', $text, $matches);
+    return ($matches[0] ?? '') . '…';
+}
+
 function sendNotificationToAdminViaMail($comment) {
     $author = $comment['author'];
     $path = $comment["path"];
@@ -531,7 +552,9 @@ function sendNotificationToAdminViaMail($comment) {
     $message .= "Path: $path\n";
     $message .= "URL: $commentUrl\n";
     $message .= "Message: " . $comment["content"] . "\n";
-    $subject = "Comment by $author on $path";
+    // path may be 500 characters: shortened so the encoded Subject line stays far below the
+    // 998 character limit of RFC 5322. The body above contains the full path and URL.
+    $subject = "Comment by $author on " . truncateText($path, SUBJECT_PATH_MAX_LENGTH);
     // The admin may answer the commenter directly. Never use the commenter's address as From:
     // the mail is sent by this server, so a foreign From fails SPF/DMARC.
     $replyTo = normalizeOptionalEmail($comment['email'] ?? null);

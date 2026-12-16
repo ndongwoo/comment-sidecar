@@ -65,6 +65,7 @@ sql/migrations/001_add_page_id.sql
 sql/migrations/002_widen_site.sql
 sql/migrations/003_widen_unsubscribe_token.sql
 sql/migrations/004_pseudonymize_rate_limit_ips.sql
+sql/migrations/005_widen_path_and_email.sql
 ```
 
 The first migration adds a nullable `page_id` column and its lookup index. The second widens `site` so public site base URLs up to 255 characters can be used. The third widens the unsubscribe-token column before R2 starts generating 64-character cryptographically secure tokens. Existing 10-character unsubscribe tokens remain valid. The fourth migration discards the ephemeral legacy rate-limit rows containing raw IP addresses, renames the column to `ip_hash`, and makes it unique so rate-limit reservation is atomic. The fifth widens `path` to 500 characters (percent-encoded non-ASCII URLs, e.g. Korean slugs) and `email` to 254 characters; the PHP code accepts these lengths, so apply it before deploying that code. If you already completed the earlier migrations, run only the migrations you have not yet applied, in numeric order, before deploying the matching PHP files.
