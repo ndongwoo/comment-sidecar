@@ -30,6 +30,7 @@ function main() {
                 checkForSpam($comment);
                 validatePostedComment($comment);
                 validateBrowserOriginForSite($comment);
+                validateSiteIsAllowed($comment);
                 validateReplyTarget($comment);
 
                 $rateLimiter->cleanUpExpiredRequests();
@@ -47,9 +48,11 @@ function main() {
                     throw $ex;
                 }
 
-                sendNotificationToAdminViaMail($comment);
+                // the comment is stored: a failing notification must not turn this into an error
+                // response, or the commenter retries and runs into the rate limit
+                sendNotificationSafely('sendNotificationToAdminViaMail', $comment);
                 if (isset($comment["replyTo"])){
-                    sendNotificationToParentAuthorViaMail($comment);
+                    sendNotificationSafely('sendNotificationToParentAuthorViaMail', $comment);
                 }
                 http_response_code(201);
                 echo ' { "id" : '. $createdId .' } ';
@@ -72,7 +75,17 @@ function main() {
     }
 }
 
+function sendNotificationSafely(callable $send, $comment) {
+    try {
+        $send($comment);
+    } catch (Throwable $ex) {
+        error_log("Notification failed: " . get_class($ex) . ": " . $ex->getMessage());
+    }
+}
+
 function setCORSHeader() {
+    // the response depends on Origin; caches must not serve one origin's CORS headers to another
+    header('Vary: Origin');
     $http_origin = $_SERVER['HTTP_ORIGIN'] ?? null;
     if ($http_origin !== null && in_array($http_origin, ALLOWED_ACCESSING_SITES, true)) {
         header("Access-Control-Allow-Origin: $http_origin");
@@ -106,6 +119,41 @@ function validateBrowserOriginForSite($comment) {
             "Origin is not allowed to write to this site."
         );
     }
+}
+
+/**
+ * Requests without an Origin header (direct clients, but also most spam bots) skip the browser
+ * origin binding above. They may still only write comments for one of ALLOWED_ACCESSING_SITES.
+ * Compared by normalized origin, so a site like "https://example.com:443/blog" matches
+ * "https://example.com". Disable with RESTRICT_SITES_TO_ALLOWED_ORIGINS = false.
+ */
+function validateSiteIsAllowed($comment) {
+    if (!restrictSitesToAllowedOrigins()) {
+        return;
+    }
+
+    $siteOrigin = normalizeHttpOrigin($comment['site']);
+    if ($siteOrigin === null || !in_array($siteOrigin, allowedSiteOrigins(), true)) {
+        throw new ForbiddenRequestException(
+            "Comments for this site are not accepted."
+        );
+    }
+}
+
+function restrictSitesToAllowedOrigins(): bool {
+    return !defined('RESTRICT_SITES_TO_ALLOWED_ORIGINS')
+        || constant('RESTRICT_SITES_TO_ALLOWED_ORIGINS') !== false;
+}
+
+function allowedSiteOrigins(): array {
+    $origins = [];
+    foreach (ALLOWED_ACCESSING_SITES as $allowedSite) {
+        $origin = normalizeHttpOrigin($allowedSite);
+        if ($origin !== null) {
+            $origins[] = $origin;
+        }
+    }
+    return $origins;
 }
 
 function normalizeHttpOrigin($value) {

@@ -62,9 +62,9 @@ def test_comment_endpoint_hides_internal_database_errors():
 
 def test_unsubscribe_endpoint_hides_internal_database_errors():
     response = with_comments_table_temporarily_renamed(
-        lambda: requests.get(
+        lambda: requests.post(
             UNSUBSCRIBE_URL,
-            params={
+            data={
                 "commentId": "1",
                 "unsubscribeToken": "not-a-real-token",
             },

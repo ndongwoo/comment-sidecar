@@ -498,7 +498,11 @@ def retrieve_unsubscribe_token_from_db(comment_id):
     return cur.fetchone()[0]
 
 def unsubscribe(comment_id, unsubscribe_token):
-    response = requests.get(url='{}?commentId={}&unsubscribeToken={}&XDEBUG_SESSION_START=IDEA_DEBUG'.format(UNSUBSCRIBE_URL, comment_id, unsubscribe_token))
+    # the link in the mail only shows a confirmation page; the form POST unsubscribes
+    confirmation = requests.get(url='{}?commentId={}&unsubscribeToken={}'.format(UNSUBSCRIBE_URL, comment_id, unsubscribe_token))
+    assert_that(confirmation).has_status_code(200)
+    assert_that(confirmation.text).contains('method="post"')
+    response = requests.post(url=UNSUBSCRIBE_URL, data={'commentId': comment_id, 'unsubscribeToken': unsubscribe_token})
     assert_that(response).has_status_code(200)
     return response
 
