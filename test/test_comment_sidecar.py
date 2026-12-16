@@ -258,9 +258,9 @@ def test_POST_blank_fields(field):
 def test_POST_to_long_fields():
     post_comment_to_long_field_and_assert_error('author', 40)
     post_comment_to_long_field_and_assert_error('content', 10000)
-    post_comment_to_long_email_and_assert_error(40)
+    post_comment_to_long_email_and_assert_error(254)
     post_comment_to_long_field_and_assert_error('site', 255)
-    post_comment_to_long_field_and_assert_error('path', 170)
+    post_comment_to_long_field_and_assert_error('path', 500)
 
 def test_POST_spam_protection_set_url_is_spam():
     post_payload = create_post_payload()
@@ -568,16 +568,30 @@ def post_comment_with_blank_field_and_assert_error(blank_field: str):
 
 def post_comment_to_long_email_and_assert_error(max_length: int):
     # the e-mail must also be well-formed, so "x" * n cannot be used as in the generic helper
-    domain = "@example.com"
     post_payload = create_post_payload()
-    post_payload['email'] = "x" * (max_length + 1 - len(domain)) + domain
+    post_payload['email'] = email_address_of_length(max_length + 1)
     response = post_comment(post_payload, assert_success=False)
     assert_that(response.json()['message']).is_equal_to("email value exceeds maximal length of " + str(max_length))
     assert_that(response.status_code).is_equal_to(400)
 
-    post_payload['email'] = "x" * (max_length - len(domain)) + domain
+    post_payload['email'] = email_address_of_length(max_length)
     response = post_comment(post_payload)
     assert_that(response.status_code).is_equal_to(201)
+
+def email_address_of_length(length: int) -> str:
+    # well-formed: local part <= 64 characters, domain labels <= 63 characters
+    local_part = "x" * 10
+    domain_length = length - len(local_part) - 1 - len(".com")
+    labels = []
+    while domain_length > 0:
+        label_length = min(63, domain_length)
+        if domain_length - label_length == 1: # avoid a dot without a following label
+            label_length -= 1
+        labels.append("d" * label_length)
+        domain_length -= label_length + 1 # +1 for the separating dot
+    address = local_part + "@" + ".".join(labels) + ".com"
+    assert len(address) == length, address
+    return address
 
 def post_comment_to_long_field_and_assert_error(field: str, max_length: int):
     post_payload = create_post_payload()

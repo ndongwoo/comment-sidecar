@@ -388,9 +388,9 @@ function validatePostedComment($comment){
     checkExistence($comment, 'path');
     checkMaxLength($comment, 'content', CONTENT_MAX_LENGTH);
     checkMaxLength($comment, 'author', 40);
-    checkMaxLength($comment, 'email', 40);
+    checkMaxLength($comment, 'email', 254);
     checkMaxLength($comment, 'site', 255);
-    checkMaxLength($comment, 'path', 170);
+    checkMaxLength($comment, 'path', 500);
     checkMaxLength($comment, 'pageId', 170);
     checkMaxLength($comment, 'language', 20);
     checkLanguageTag($comment);
@@ -584,7 +584,8 @@ function sendNotificationToParentAuthorViaMail($new_comment){
 }
 
 function createCommentUrl($comment): string {
-    $url = $comment['site'] . $comment['path'] . "#comment-sidecar";
+    // data-site may end with "/" while path starts with "/"
+    $url = rtrim($comment['site'], '/') . $comment['path'] . "#comment-sidecar";
     return $url;
 }
 

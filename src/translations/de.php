@@ -13,6 +13,8 @@ $translations = array(
     'noCommentsYet' => 'Noch keine Kommentare. Sei der erste!',
     'successMessage' => 'Kommentar erfolgreich abgesendet.',
     'failMessage' => 'Kommentar konnte nicht gesendet werden. Grund: ',
+    'loadFailMessage' => 'Kommentare konnten nicht geladen werden.',
+    'networkError' => 'Netzwerkfehler.',
 
     'dateString' => 'vor {}',
     'years' => 'Jahren',

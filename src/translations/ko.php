@@ -13,6 +13,8 @@ $translations = array(
     'noCommentsYet' => '아직 댓글이 없습니다. 첫 댓글을 남겨보세요!',
     'successMessage' => '댓글이 등록되었습니다.',
     'failMessage' => '댓글을 등록하지 못했습니다. 사유: ',
+    'loadFailMessage' => '댓글을 불러오지 못했습니다.',
+    'networkError' => '네트워크 오류',
 
     'dateString' => '{} 전',
     'years' => '년',

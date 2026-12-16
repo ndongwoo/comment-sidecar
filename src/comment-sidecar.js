@@ -1,7 +1,12 @@
 (function() {
-    const BASE_PATH = "{{BASE_PATH}}";
-    const LEGACY_SITE = "{{SITE}}";
-    const LANGUAGE = "{{LANGUAGE}}";
+    // values are inserted by comment-sidecar-js-delivery.php as JSON literals
+    const BASE_PATH = {{BASE_PATH}};
+    const LEGACY_SITE = {{SITE}};
+    const LANGUAGE = {{LANGUAGE}};
+    const TEXT = {{TEXT}};
+    const FORM_HTML = {{FORM_HTML}};
+    const BUTTON_CSS_CLASSES_ADD_COMMENT = {{BUTTON_CSS_CLASSES_ADD_COMMENT}};
+    const BUTTON_CSS_CLASSES_REPLY = {{BUTTON_CSS_CLASSES_REPLY}};
 
     const SCRIPT_NODE = document.currentScript;
     const EMBED_SITE = SCRIPT_NODE && SCRIPT_NODE.dataset
@@ -13,29 +18,33 @@
 
     const SITE = EMBED_SITE || LEGACY_SITE;
 
+    function showFormMessage(formDiv, text, success) {
+        const element = formDiv.querySelector(".cs-form-message");
+        if (!element) {
+            return;
+        }
+        element.innerText = text;
+        element.classList.toggle("success", success);
+        element.classList.toggle("fail", !success);
+    }
     function handleResponse(response, formDiv) {
         if (response.status === 201) {
             formDiv.querySelectorAll("input").forEach(input => input.value = "");
             formDiv.querySelectorAll("textarea").forEach(input => input.value = "");
-
-            const element = formDiv.querySelector(".cs-form-message");
-            element.innerText = "{{successMessage}}";
-            element.classList.remove("fail");
-            element.classList.add("success");
-
+            showFormMessage(formDiv, TEXT.successMessage, true);
             refresh();
-        } else {
-            const element = formDiv.querySelector(".cs-form-message");
-            response.json().then(json => {
-                element.innerText = `{{failMessage}} ${json['message']}`;
-            });
-            element.classList.remove("success");
-            element.classList.add("fail");
+            return Promise.resolve();
         }
+        // error responses are JSON with a message, unless e.g. a proxy answered
+        return response.json()
+            .then(json => json && typeof json.message === "string" ? json.message : `HTTP ${response.status}`)
+            .catch(() => `HTTP ${response.status}`)
+            .then(reason => showFormMessage(formDiv, `${TEXT.failMessage}${reason}`, false));
     }
     function markInvalidFieldsAndIsValid(formDiv) {
         let isValid = true;
-        const inputs = formDiv.querySelectorAll(".form-control:required");
+        // [required] instead of a framework class, so every form template is checked
+        const inputs = formDiv.querySelectorAll("input[required], textarea[required]");
         inputs.forEach(input => {
             if (input.value.trim().length === 0) {
                 input.parentNode.classList.add("has-error");
@@ -46,17 +55,24 @@
         });
         return isValid;
     }
-    function submitComment(formDiv, parentId) {
+    function fieldValue(formDiv, selector) {
+        const field = formDiv.querySelector(selector);
+        return field ? field.value : "";
+    }
+    function submitComment(formDiv, parentId, submitButton) {
+        if (submitButton.disabled) {
+            return false; // a submission is already in progress
+        }
         if (!markInvalidFieldsAndIsValid(formDiv)) {
             return false;
         }
         const payload = {
-            author: formDiv.querySelector(".cs-author").value,
-            email: formDiv.querySelector(".cs-email").value,
-            content: formDiv.querySelector(".cs-content").value,
+            author: fieldValue(formDiv, ".cs-author"),
+            email: fieldValue(formDiv, ".cs-email"),
+            content: fieldValue(formDiv, ".cs-content"),
             site: SITE,
             path: location.pathname,
-            url: formDiv.querySelector(".cs-url").value,
+            url: fieldValue(formDiv, ".cs-url"),
             language: LANGUAGE
         };
         if (PAGE_ID) {
@@ -65,6 +81,7 @@
         if (parentId !== undefined) {
             payload.replyTo = parentId;
         }
+        submitButton.disabled = true;
         fetch(BASE_PATH,
             {
                 headers: {
@@ -73,64 +90,73 @@
                 method: "POST",
                 body: JSON.stringify(payload)
             })
-            .then(response => handleResponse(response, formDiv));
+            .then(response => handleResponse(response, formDiv))
+            .catch(() => showFormMessage(formDiv, `${TEXT.failMessage}${TEXT.networkError}`, false))
+            .finally(() => { submitButton.disabled = false; });
         return false;
     }
     function createNodesForComments(comments) {
         if (comments.length === 0){
             const heading = document.createElement("p");
-            heading.innerText = '{{noCommentsYet}}';
+            heading.innerText = TEXT.noCommentsYet;
             return [heading];
         } else {
             return comments.map(createNodeForComment);
         }
     }
     function formatDate(creationTimestamp) {
-        let creationDate = new Date(creationTimestamp * 1000);
-        const agoAndUnit = getTimeSinceInBiggestUnit(creationDate);
-        return "{{dateString}}".replace("{}", agoAndUnit);
-
+        const creationDate = new Date(creationTimestamp * 1000);
+        return TEXT.dateString.replace("{}", getTimeSinceInBiggestUnit(creationDate));
     }
+    const TIME_UNITS = [
+        [31536000, "years"],
+        [2592000, "months"],
+        [86400, "days"],
+        [3600, "hours"],
+        [60, "minutes"]
+    ];
     function getTimeSinceInBiggestUnit(creationDate) {
-        const seconds = Math.floor((new Date() - creationDate) / 1000);
+        // a client clock behind the server must not produce negative values
+        const seconds = Math.max(0, Math.floor((Date.now() - creationDate.getTime()) / 1000));
+        // the translations only have plural forms, so a unit is used from 2 on: "90 minutes", not "1 hours"
+        for (const [unitSeconds, unit] of TIME_UNITS) {
+            const interval = Math.floor(seconds / unitSeconds);
+            if (interval >= 2) {
+                return `${interval} ${TEXT[unit]}`;
+            }
+        }
+        return `${seconds} ${TEXT.seconds}`;
+    }
 
-        let interval = Math.floor(seconds / 31536000);
-        if (interval > 1) return interval + " {{years}}";
-
-        interval = Math.floor(seconds / 2592000);
-        if (interval > 1) return interval + " {{months}}";
-
-        interval = Math.floor(seconds / 86400);
-        if (interval >= 1) return interval + " {{days}}";
-
-        interval = Math.floor(seconds / 3600);
-        if (interval >= 1) return interval + " {{hours}}";
-
-        interval = Math.floor(seconds / 60);
-        if (interval > 1) return interval + " {{minutes}}";
-
-        return Math.floor(seconds) + " {{seconds}}";
+    function createButton(cssClasses, label) {
+        const button = document.createElement("button");
+        button.className = `cs-expand-button ${cssClasses}`;
+        button.textContent = label;
+        return button;
     }
 
     function createNodeForComment(comment) {
         const postDiv = document.createElement('div');
         postDiv.setAttribute("class", "cs-post");
         postDiv.setAttribute("id", `cs-post-${comment.id}`);
+        // author and content are stored HTML-escaped by the backend
         const contentWithBrTags = comment.content.replace(/\n/g, "<br />");
         postDiv.innerHTML = `
             <div class="cs-avatar">${createAvatarSvg()}</div>
             <div class="cs-body">
                 <header class="cs-header">
-                    <span class="cs-author">${comment.author}</span> 
-                    <span class="cs-date">${formatDate(comment.creationTimestamp)}</span>
+                    <span class="cs-author">${comment.author}</span>
+                    <span class="cs-date"></span>
                 </header>
                 <div class="cs-content">${contentWithBrTags}</div>
-                <button class="cs-expand-button {{BUTTON_CSS_CLASSES_REPLY}} btn-sm">{{reply}}</button>
                 <div class="cs-form"></div>
                 <div class="cs-replies"></div>
             </div>
         `;
-        postDiv.querySelector("button").onclick = (event) => expandForm(event.target, postDiv, comment.id);
+        postDiv.querySelector(".cs-date").textContent = formatDate(comment.creationTimestamp);
+        const replyButton = createButton(`${BUTTON_CSS_CLASSES_REPLY} btn-sm`, TEXT.reply);
+        replyButton.onclick = () => expandForm(replyButton, postDiv, comment.id);
+        postDiv.querySelector(".cs-body").insertBefore(replyButton, postDiv.querySelector(".cs-form"));
         if (comment.replies !== undefined){
             const repliesDiv = postDiv.querySelector(".cs-replies");
             comment.replies.map(createNodeForComment).forEach(node => repliesDiv.appendChild(node));
@@ -153,22 +179,20 @@
     }
     function expandReplyForm(postDiv, parentCommentId) {
         const replyForm = postDiv.querySelector(".cs-form");
-        replyForm.innerHTML = createFormHtml();
-        replyForm.querySelector("button").onclick = () => submitComment(replyForm, parentCommentId);
-    }
-
-    function createFormHtml() {
-        return `{{FORM_HTML}}`;
+        replyForm.innerHTML = FORM_HTML;
+        const submitButton = replyForm.querySelector("button");
+        submitButton.onclick = () => submitComment(replyForm, parentCommentId, submitButton);
     }
 
     function createFormNode() {
         const mainFormDiv = document.createElement('div');
         mainFormDiv.setAttribute("class", "cs-form-root");
-        mainFormDiv.innerHTML = `
-            <button class="cs-expand-button {{BUTTON_CSS_CLASSES_ADD_COMMENT}}">{{writeComment}}</button>
-            <div class="cs-form"></div>
-        `;
-        mainFormDiv.querySelector("button").onclick = (event) => expandForm(event.target, mainFormDiv);
+        const writeButton = createButton(BUTTON_CSS_CLASSES_ADD_COMMENT, TEXT.writeComment);
+        writeButton.onclick = () => expandForm(writeButton, mainFormDiv);
+        const formDiv = document.createElement("div");
+        formDiv.className = "cs-form";
+        mainFormDiv.appendChild(writeButton);
+        mainFormDiv.appendChild(formDiv);
         return mainFormDiv;
     }
     function loadComments(){
@@ -178,7 +202,12 @@
             : `path=${encodeURIComponent(location.pathname)}`;
 
         return fetch(`${BASE_PATH}?site=${site}&${threadKey}`)
-            .then(response => response.json())
+            .then(response => {
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                return response.json();
+            })
             .then(createNodesForComments);
     }
 
@@ -189,6 +218,10 @@
     }
 
     const commentAreaNode = document.querySelector("#comment-sidecar");
+    if (!commentAreaNode) {
+        console.warn("comment-sidecar: no element with id 'comment-sidecar' found on this page.");
+        return;
+    }
 
     commentAreaNode.appendChild(createFormNode());
 
@@ -196,11 +229,18 @@
     commentListNode.className = 'cs-comment-list';
     commentAreaNode.appendChild(commentListNode);
 
-    const refresh = () => {
+    function refresh() {
         commentListNode.innerHTML = '';
-        loadComments().then(commentDomNodes => {
-            commentDomNodes.forEach(node => commentListNode.appendChild(node));
-        });
-    };
+        loadComments()
+            .then(commentDomNodes => {
+                commentDomNodes.forEach(node => commentListNode.appendChild(node));
+            })
+            .catch(() => {
+                const message = document.createElement("p");
+                message.className = "cs-load-error";
+                message.innerText = TEXT.loadFailMessage;
+                commentListNode.appendChild(message);
+            });
+    }
     refresh();
 })();

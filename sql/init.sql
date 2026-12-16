@@ -3,11 +3,11 @@ DROP TABLE IF EXISTS comments;
 CREATE TABLE comments (
   `id` int(11) NOT NULL PRIMARY KEY AUTO_INCREMENT,
   `author` varchar(40) NOT NULL,
-  `email` varchar(40) DEFAULT NULL,
+  `email` varchar(254) DEFAULT NULL,
   `content` text NOT NULL,
   `reply_to` int(11) DEFAULT NULL,
   `site` varchar(255) NOT NULL,
-  `path` varchar(170) NOT NULL,
+  `path` varchar(500) NOT NULL,
   `page_id` varchar(170) DEFAULT NULL,
   `subscribed` BOOL NOT NULL,
   `unsubscribe_token` varchar(64) NOT NULL,
